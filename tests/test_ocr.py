@@ -86,11 +86,10 @@ def test_scan_text_ocr_success(monkeypatch, tmp_path):
                 }
             }
 
-    recorded_kwargs = {}
+    recorded_calls = []
 
     def mock_post(*args, **kwargs):
-        nonlocal recorded_kwargs
-        recorded_kwargs = kwargs
+        recorded_calls.append(kwargs)
         return MockResponse()
 
     monkeypatch.setattr("requests.post", mock_post)
@@ -98,8 +97,97 @@ def test_scan_text_ocr_success(monkeypatch, tmp_path):
     from services.ocr import scan_text_ocr
     result = scan_text_ocr(str(img_file))
     assert result == ["ii1234567890"]
-    assert recorded_kwargs["json"]["model"] == "handwritten"
-    assert recorded_kwargs["json"]["languageCodes"] == ["en", "ru"]
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0]["json"]["model"] == "page"
+    assert recorded_calls[0]["json"]["languageCodes"] == ["*"]
+
+
+def test_scan_text_ocr_fallback_to_handwritten_when_page_empty(monkeypatch, tmp_path):
+    """Если дешёвая модель page не нашла кодов, выполняется fallback на handwritten."""
+    monkeypatch.setenv("YANDEX_API_KEY", "AQVN_test_key")
+    img_file = tmp_path / "test.jpg"
+    img_file.write_bytes(b"dummy")
+
+    models_called = []
+
+    class MockResponse:
+        status_code = 200
+
+        def __init__(self, full_text: str) -> None:
+            self._full_text = full_text
+
+        def json(self):
+            return {"result": {"textAnnotation": {"fullText": self._full_text}}}
+
+    def mock_post(*args, **kwargs):
+        model = kwargs["json"]["model"]
+        models_called.append(model)
+        if model == "page":
+            return MockResponse("просто шум без кода")
+        return MockResponse("ii15370898457")
+
+    monkeypatch.setattr("requests.post", mock_post)
+
+    from services.ocr import scan_text_ocr_with_meta
+    codes, used_model, api_calls = scan_text_ocr_with_meta(str(img_file))
+    assert codes == ["ii15370898457"]
+    assert used_model == "handwritten"
+    assert api_calls == 2
+    assert models_called == ["page", "handwritten"]
+
+
+def test_scan_text_ocr_explicit_handwritten_no_double_call(monkeypatch, tmp_path):
+    """Явный вызов модели handwritten делает ровно 1 запрос без предварительного page."""
+    monkeypatch.setenv("YANDEX_API_KEY", "AQVN_test_key")
+    img_file = tmp_path / "test.jpg"
+    img_file.write_bytes(b"dummy")
+
+    models_called = []
+
+    class MockResponse:
+        status_code = 200
+
+        def json(self):
+            return {"result": {"textAnnotation": {"fullText": "ii9988776655"}}}
+
+    def mock_post(*args, **kwargs):
+        models_called.append(kwargs["json"]["model"])
+        return MockResponse()
+
+    monkeypatch.setattr("requests.post", mock_post)
+
+    from services.ocr import scan_text_ocr_with_meta
+    codes, used_model, api_calls = scan_text_ocr_with_meta(
+        str(img_file), model="handwritten", allow_handwritten_fallback=False
+    )
+    assert codes == ["ii9988776655"]
+    assert used_model == "handwritten"
+    assert api_calls == 1
+    assert models_called == ["handwritten"]
+
+
+def test_scan_text_ocr_no_retry_on_read_timeout(monkeypatch, tmp_path):
+    """ReadTimeout не повторяется и не эскалируется в handwritten (нет двойного списания)."""
+    import requests
+    monkeypatch.setenv("YANDEX_API_KEY", "AQVN_test_key")
+    img_file = tmp_path / "test.jpg"
+    img_file.write_bytes(b"dummy")
+
+    calls = 0
+
+    def mock_post(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise requests.ReadTimeout("Read timed out")
+
+    monkeypatch.setattr("requests.post", mock_post)
+
+    from services.ocr import scan_text_ocr_with_meta
+    codes, used_model, api_calls = scan_text_ocr_with_meta(str(img_file))
+    assert codes == []
+    assert used_model == ""
+    assert api_calls == 0
+    assert calls == 1
 
 
 def test_extract_codes_exclamation_marks_wb_prefix():

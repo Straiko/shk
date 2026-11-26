@@ -24,6 +24,8 @@ class Config:
     version: str = "3.2.0"
     yandex_api_key: str | None = None
     yandex_folder_id: str | None = None
+    yandex_ocr_model: str = "page"
+    daily_ocr_limit: int = 100
 
 
 def load_config() -> Config:
@@ -41,6 +43,8 @@ def load_config() -> Config:
 
     admin_id_str = os.getenv("ADMIN_USER_ID")
     admin_user_id = int(admin_id_str) if admin_id_str else None
+    yandex_ocr_model = (os.getenv("YANDEX_OCR_MODEL", "page") or "page").strip() or "page"
+    daily_ocr_limit = max(0, int(os.getenv("DAILY_OCR_LIMIT", "100")))
 
     return Config(
         bot_token=token,
@@ -54,4 +58,6 @@ def load_config() -> Config:
         max_bot_link=os.getenv("MAX_BOT_LINK", "https://max.ru/id771692758487_bot"),
         yandex_api_key=os.getenv("YANDEX_API_KEY"),
         yandex_folder_id=os.getenv("YANDEX_FOLDER_ID"),
+        yandex_ocr_model=yandex_ocr_model,
+        daily_ocr_limit=daily_ocr_limit,
     )

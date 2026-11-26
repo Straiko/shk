@@ -1,12 +1,38 @@
 """Модуль для работы со статистикой бота (SQLite)."""
 
-import sqlite3
 import datetime
+import json
+import logging
+import sqlite3
 import threading
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 db_lock = threading.Lock()
 DB_PATH = "bot_data.db"
+_MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
+_MAX_OCR_CACHE_ROWS = 5000
+
+
+def _ensure_ocr_tables(conn: sqlite3.Connection) -> None:
+    """Create OCR cache and daily usage tables if missing."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ocr_cache (
+            cache_key TEXT PRIMARY KEY,
+            codes_json TEXT NOT NULL,
+            used_model TEXT NOT NULL,
+            created_at TIMESTAMP NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ocr_daily_usage (
+            user_id INTEGER NOT NULL,
+            day TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (user_id, day)
+        )
+    """)
 
 def init_db() -> None:
     """Инициализация базы данных."""
@@ -40,6 +66,7 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE activity ADD COLUMN file_id TEXT")
             except sqlite3.OperationalError:
                 pass
+            _ensure_ocr_tables(conn)
             conn.commit()
 
 def log_activity(user: Any, action: str, details: str = "", file_id: str | None = None) -> None:
@@ -149,3 +176,94 @@ def get_all_user_ids() -> list[int]:
         with sqlite3.connect(DB_PATH) as conn:
             rows = conn.execute("SELECT user_id FROM users").fetchall()
             return [row[0] for row in rows]
+
+
+def get_cached_ocr(cache_key: str) -> tuple[list[str], str] | None:
+    """Return cached (codes, used_model) for an image hash/mode key, or None."""
+    with db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            _ensure_ocr_tables(conn)
+            row = conn.execute(
+                "SELECT codes_json, used_model FROM ocr_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                codes = json.loads(row[0])
+            except json.JSONDecodeError:
+                logger.warning("Corrupted OCR cache entry for key %s", cache_key)
+                return None
+            if not isinstance(codes, list):
+                return None
+            return [str(c) for c in codes], str(row[1])
+
+
+def save_cached_ocr(cache_key: str, codes: list[str], used_model: str) -> None:
+    """Persist OCR result in SQLite cache and prune oldest rows past cap."""
+    now = datetime.datetime.now(_MSK_TZ).isoformat()
+    payload = json.dumps(codes, ensure_ascii=False)
+    with db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            _ensure_ocr_tables(conn)
+            conn.execute(
+                """
+                INSERT INTO ocr_cache (cache_key, codes_json, used_model, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    codes_json = excluded.codes_json,
+                    used_model = excluded.used_model,
+                    created_at = excluded.created_at
+                """,
+                (cache_key, payload, used_model, now),
+            )
+            conn.execute(
+                """
+                DELETE FROM ocr_cache
+                WHERE cache_key IN (
+                    SELECT cache_key FROM ocr_cache
+                    ORDER BY created_at DESC
+                    LIMIT -1 OFFSET ?
+                )
+                """,
+                (_MAX_OCR_CACHE_ROWS,),
+            )
+            conn.commit()
+
+
+def get_daily_ocr_count(user_id: int) -> int:
+    """Return number of paid OCR API calls made by user today (MSK)."""
+    today = datetime.datetime.now(_MSK_TZ).strftime("%Y-%m-%d")
+    with db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            _ensure_ocr_tables(conn)
+            row = conn.execute(
+                "SELECT count FROM ocr_daily_usage WHERE user_id = ? AND day = ?",
+                (user_id, today),
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+
+def increment_daily_ocr_count(user_id: int, amount: int = 1) -> int:
+    """Increment and return today's paid OCR API call count for user (MSK)."""
+    if amount <= 0:
+        return get_daily_ocr_count(user_id)
+    today = datetime.datetime.now(_MSK_TZ).strftime("%Y-%m-%d")
+    with db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            _ensure_ocr_tables(conn)
+            conn.execute(
+                """
+                INSERT INTO ocr_daily_usage (user_id, day, count)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, day) DO UPDATE SET
+                    count = count + excluded.count
+                """,
+                (user_id, today, amount),
+            )
+            row = conn.execute(
+                "SELECT count FROM ocr_daily_usage WHERE user_id = ? AND day = ?",
+                (user_id, today),
+            ).fetchone()
+            conn.commit()
+            return int(row[0]) if row else amount

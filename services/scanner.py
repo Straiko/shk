@@ -23,6 +23,7 @@ def scan_barcodes(img: Image.Image) -> list:
     7. Бинаризатор GlobalHistogram (если поддерживается версией zxing-cpp)
     """
     try:
+        img = ImageOps.exif_transpose(img)
         if img.mode != "RGB":
             img = img.convert("RGB")
         gray = img.convert("L")
@@ -34,8 +35,11 @@ def scan_barcodes(img: Image.Image) -> list:
             ImageOps.autocontrast(gray).convert("RGB"),
             ImageEnhance.Contrast(gray).enhance(2.0).convert("RGB"),
             ImageEnhance.Sharpness(gray).enhance(3.0).convert("RGB"),
-            img.resize((w * 2, h * 2), Image.Resampling.LANCZOS),
         ]
+
+        # Upscale only moderately sized images to avoid excessive memory usage on small hosts
+        if max(w, h) <= 1600:
+            attempts.append(img.resize((w * 2, h * 2), Image.Resampling.LANCZOS))
 
         # Центральный кроп для изоляции кода от краев кадра
         if w > 150 and h > 150:
@@ -55,7 +59,7 @@ def scan_barcodes(img: Image.Image) -> list:
         # Повторный проход с GlobalHistogram бинаризатором (если поддерживается установленной версией zxing-cpp)
         binarizer = getattr(getattr(zxingcpp, "Binarizer", None), "GlobalHistogram", None)
         if binarizer is not None:
-            for attempt_img in attempts[:4]:
+            for attempt_img in attempts[:6]:
                 try:
                     results = zxingcpp.read_barcodes(attempt_img, binarizer=binarizer)
                     if results:
