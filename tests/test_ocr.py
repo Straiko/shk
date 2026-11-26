@@ -102,8 +102,8 @@ def test_scan_text_ocr_success(monkeypatch, tmp_path):
     assert recorded_calls[0]["json"]["languageCodes"] == ["*"]
 
 
-def test_scan_text_ocr_fallback_to_handwritten_when_page_empty(monkeypatch, tmp_path):
-    """Если дешёвая модель page не нашла кодов, выполняется fallback на handwritten."""
+def test_scan_text_ocr_no_handwritten_fallback_by_default(monkeypatch, tmp_path):
+    """Если модель page не нашла кодов, handwritten по умолчанию НЕ вызывается."""
     monkeypatch.setenv("YANDEX_API_KEY", "AQVN_test_key")
     img_file = tmp_path / "test.jpg"
     img_file.write_bytes(b"dummy")
@@ -113,27 +113,21 @@ def test_scan_text_ocr_fallback_to_handwritten_when_page_empty(monkeypatch, tmp_
     class MockResponse:
         status_code = 200
 
-        def __init__(self, full_text: str) -> None:
-            self._full_text = full_text
-
         def json(self):
-            return {"result": {"textAnnotation": {"fullText": self._full_text}}}
+            return {"result": {"textAnnotation": {"fullText": "просто шум без кода"}}}
 
     def mock_post(*args, **kwargs):
-        model = kwargs["json"]["model"]
-        models_called.append(model)
-        if model == "page":
-            return MockResponse("просто шум без кода")
-        return MockResponse("ii15370898457")
+        models_called.append(kwargs["json"]["model"])
+        return MockResponse()
 
     monkeypatch.setattr("requests.post", mock_post)
 
     from services.ocr import scan_text_ocr_with_meta
     codes, used_model, api_calls = scan_text_ocr_with_meta(str(img_file))
-    assert codes == ["ii15370898457"]
-    assert used_model == "handwritten"
-    assert api_calls == 2
-    assert models_called == ["page", "handwritten"]
+    assert codes == []
+    assert used_model == "page"
+    assert api_calls == 1
+    assert models_called == ["page"]
 
 
 def test_scan_text_ocr_explicit_handwritten_no_double_call(monkeypatch, tmp_path):

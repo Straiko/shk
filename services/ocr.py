@@ -119,13 +119,13 @@ def scan_text_ocr_with_meta(
     photo_path: str,
     api_key: str | None = None,
     model: str | None = None,
-    allow_handwritten_fallback: bool = True,
+    allow_handwritten_fallback: bool = False,
 ) -> tuple[list[str], str, int]:
     """
-    Recognize codes via Yandex OCR using the cheap 'page' model first.
+    Recognize codes via Yandex OCR using the cheap 'page' model by default.
 
-    Falls back to 'handwritten' only if 'page' succeeded (HTTP 200) and extracted
-    zero valid codes. Returns (codes, used_model, api_calls_made).
+    Optional fallback to 'handwritten' runs only when allow_handwritten_fallback=True.
+    Returns (codes, used_model, api_calls_made).
     """
     key = _resolve_api_key(api_key)
     if not key:
@@ -180,7 +180,7 @@ def scan_text_ocr(
     photo_path: str,
     api_key: str | None = None,
     model: str | None = None,
-    allow_handwritten_fallback: bool = True,
+    allow_handwritten_fallback: bool = False,
 ) -> list[str]:
     """Распознать текст с изображения через Yandex Cloud OCR."""
     codes, _, _ = scan_text_ocr_with_meta(

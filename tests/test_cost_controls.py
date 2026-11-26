@@ -147,8 +147,8 @@ def test_daily_ocr_quota_blocks_non_admin_after_limit(monkeypatch, tmp_path):
     assert ocr_mock.call_count == 2
 
 
-def test_ocr_hd_button_calls_handwritten_only_and_sends_barcode(monkeypatch, tmp_path):
-    """Clicking the clarification button runs handwritten OCR and sends updated barcode."""
+def test_page_only_mode_omits_handwritten_button_and_fallback(monkeypatch, tmp_path):
+    """Photo OCR runs page model without handwritten fallback or clarification button."""
     img_bytes = _make_jpeg_bytes("yellow")
     config = _setup_env(monkeypatch, tmp_path)
     bot = _make_bot_mock(img_bytes)
@@ -156,11 +156,9 @@ def test_ocr_hd_button_calls_handwritten_only_and_sends_barcode(monkeypatch, tmp
     monkeypatch.setattr(photo_handler, "scan_barcodes", lambda img: [])
     call_log = []
 
-    def fake_ocr(path, key, model=None, allow_handwritten_fallback=True):
+    def fake_ocr(path, key, model=None, allow_handwritten_fallback=False):
         call_log.append((model, allow_handwritten_fallback))
-        if model == "handwritten":
-            return ["ii15370898457"], "handwritten", 1
-        return ["1115370898457"], "page", 1
+        return ["ii15370898457"], "page", 1
 
     monkeypatch.setattr(photo_handler, "scan_text_ocr_with_meta", fake_ocr)
 
@@ -168,28 +166,33 @@ def test_ocr_hd_button_calls_handwritten_only_and_sends_barcode(monkeypatch, tmp
     handle_photo = bot._test_message_handlers[0]
     handle_photo(_make_photo_message(user_id=1001, file_id="file_hd"))
 
-    markup = bot.reply_to.call_args[1]["reply_markup"]
-    hd_cb = next(
-        btn.callback_data
-        for row in markup.keyboard
-        for btn in row
-        if btn.callback_data.startswith("ocr_hd:")
-    )
+    assert call_log == [("page", False)]
+    assert bot.reply_to.call_args[1]["reply_markup"] is None
 
+
+def test_legacy_ocr_hd_button_is_disabled_without_api_call(monkeypatch, tmp_path):
+    """Clicking an old ocr_hd button from history does not trigger any paid OCR call."""
+    img_bytes = _make_jpeg_bytes("orange")
+    config = _setup_env(monkeypatch, tmp_path)
+    bot = _make_bot_mock(img_bytes)
+    ocr_mock = MagicMock()
+    monkeypatch.setattr(photo_handler, "scan_text_ocr_with_meta", ocr_mock)
+
+    photo_handler.register(bot, config, RateLimiter(interval_seconds=0))
     ocr_cb_handler = next(
-        fn for pred, fn in bot._test_callback_handlers if pred(SimpleNamespace(data=hd_cb))
+        fn for pred, fn in bot._test_callback_handlers if pred(SimpleNamespace(data="ocr_hd:old123"))
     )
-    call = SimpleNamespace(
-        id="cb_1",
-        data=hd_cb,
-        from_user=SimpleNamespace(id=1001, username="tester", first_name="Test", last_name="User"),
-        message=SimpleNamespace(chat=SimpleNamespace(id=500), message_id=77, reply_to_message=None),
+    ocr_cb_handler(
+        SimpleNamespace(
+            id="cb_legacy",
+            data="ocr_hd:old123",
+            from_user=SimpleNamespace(id=1001, username="tester", first_name="Test", last_name="User"),
+            message=SimpleNamespace(chat=SimpleNamespace(id=500), message_id=77, reply_markup=None),
+        )
     )
-    ocr_cb_handler(call)
 
-    assert call_log == [("page", True), ("handwritten", False)]
-    assert "ii15370898457" in bot.edit_message_text.call_args[0][0]
-    assert photo_handler.send_barcode_image.call_count == 2
+    ocr_mock.assert_not_called()
+    assert "отключено" in bot.answer_callback_query.call_args[0][1]
 
 
 def test_ocr_run_button_merges_barcode_and_ocr_codes(monkeypatch, tmp_path):
@@ -238,4 +241,4 @@ def test_ocr_run_button_merges_barcode_and_ocr_codes(monkeypatch, tmp_path):
     callbacks = [btn.callback_data for row in edited_markup.keyboard for btn in row]
     assert "gen_bc:4601234567890" in callbacks
     assert "gen_bc:ii15370898457" in callbacks
-    assert any(cb.startswith("ocr_hd:") for cb in callbacks)
+    assert not any(cb.startswith("ocr_hd:") for cb in callbacks)

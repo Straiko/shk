@@ -90,20 +90,12 @@ def _run_cached_ocr(
     if _is_ocr_quota_exceeded(user_id, config):
         return [], "", True
 
-    if mode == "handwritten":
-        codes, used_model, api_calls = scan_text_ocr_with_meta(
-            str(photo_path),
-            config.yandex_api_key,
-            model="handwritten",
-            allow_handwritten_fallback=False,
-        )
-    else:
-        codes, used_model, api_calls = scan_text_ocr_with_meta(
-            str(photo_path),
-            config.yandex_api_key,
-            model=config.yandex_ocr_model,
-            allow_handwritten_fallback=True,
-        )
+    codes, used_model, api_calls = scan_text_ocr_with_meta(
+        str(photo_path),
+        config.yandex_api_key,
+        model=config.yandex_ocr_model,
+        allow_handwritten_fallback=False,
+    )
 
     if api_calls > 0:
         increment_daily_ocr_count(user_id, api_calls)
@@ -130,14 +122,11 @@ def _build_photo_markup(
     ctx_key: str,
     *,
     include_ocr_run: bool = False,
-    include_ocr_hd: bool = False,
 ) -> InlineKeyboardMarkup | None:
-    """Build code selection buttons (when >1 code) plus optional OCR action button."""
+    """Build code selection buttons (when >1 code) plus optional on-demand OCR button."""
     markup = _build_codes_keyboard(codes) if len(codes) > 1 else InlineKeyboardMarkup()
     if include_ocr_run:
         markup.row(InlineKeyboardButton("🔍 Искать текст (OCR)", callback_data=f"ocr_run:{ctx_key}"))
-    if include_ocr_hd:
-        markup.row(InlineKeyboardButton("✍️ Неточно? Уточнить OCR", callback_data=f"ocr_hd:{ctx_key}"))
     return markup if markup.keyboard else None
 
 
@@ -272,11 +261,7 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
 
                 chosen = max(codes, key=len)
                 reply = _format_reply(codes, chosen)
-                markup = _build_photo_markup(
-                    codes,
-                    ctx_key,
-                    include_ocr_hd=(used_model == "page"),
-                )
+                markup = _build_photo_markup(codes, ctx_key)
                 bot.reply_to(message, reply, reply_markup=markup)
                 send_barcode_image(bot, message.chat.id, chosen, message.from_user)
                 log_activity(
@@ -325,7 +310,7 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
 
     @bot.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(("ocr_run:", "ocr_hd:")))
     def handle_ocr_action_button(call: telebot.types.CallbackQuery) -> None:
-        """Handle on-demand OCR or handwritten clarification button clicks."""
+        """Handle on-demand OCR button clicks (handwritten mode is disabled)."""
         if not is_subscribed(bot, call.from_user.id):
             bot.answer_callback_query(
                 call.id,
@@ -334,12 +319,20 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
             )
             return
 
+        if call.data.startswith("ocr_hd:"):
+            bot.answer_callback_query(
+                call.id,
+                "ℹ️ Уточнение (handwritten OCR) отключено для экономии средств.",
+                show_alert=True,
+            )
+            _strip_action_button(bot, call.message, "ocr_hd:")
+            return
+
         if not limiter.is_allowed(call.from_user.id):
             bot.answer_callback_query(call.id, "⏳ Подожди немного, не спеши!")
             return
 
-        is_hd = call.data.startswith("ocr_hd:")
-        prefix = "ocr_hd:" if is_hd else "ocr_run:"
+        prefix = "ocr_run:"
         ctx_key = call.data.replace(prefix, "", 1)
 
         file_id, existing_barcodes = _resolve_photo_ctx(call, ctx_key)
@@ -364,14 +357,13 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
                     return
 
                 # Recover local barcode codes after restart if context came from reply_to_message
-                if not existing_barcodes and not is_hd:
+                if not existing_barcodes:
                     with Image.open(photo_path) as raw_img:
                         decoded = scan_barcodes(ImageOps.exif_transpose(raw_img))
                     existing_barcodes = list(dict.fromkeys(obj.text for obj in decoded if obj.text))
 
-                mode = "handwritten" if is_hd else "auto"
                 ocr_codes, used_model, quota_exceeded = _run_cached_ocr(
-                    photo_path, photo_sha256, call.from_user.id, config, mode=mode
+                    photo_path, photo_sha256, call.from_user.id, config, mode="auto"
                 )
                 if quota_exceeded:
                     bot.answer_callback_query(
@@ -382,12 +374,11 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
                     return
 
                 if not ocr_codes:
-                    msg = (
-                        "⚠️ Уточняющий OCR не нашёл других кодов."
-                        if is_hd
-                        else "ℹ️ Текстовые коды на фото не найдены."
+                    bot.answer_callback_query(
+                        call.id,
+                        "ℹ️ Текстовые коды на фото не найдены.",
+                        show_alert=True,
                     )
-                    bot.answer_callback_query(call.id, msg, show_alert=True)
                     _strip_action_button(bot, call.message, prefix)
                     return
 
@@ -398,23 +389,13 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
                     else max(all_codes, key=len)
                 )
                 reply = _format_reply(all_codes, chosen)
-                markup = _build_photo_markup(
-                    all_codes,
-                    ctx_key,
-                    include_ocr_hd=(not is_hd and used_model == "page"),
-                )
+                markup = _build_photo_markup(all_codes, ctx_key)
                 _safe_edit_reply(bot, call.message, reply, markup)
-                bot.answer_callback_query(
-                    call.id,
-                    "✅ Готово!" if not is_hd else f"✅ Уточнено: {chosen[:20]}",
-                )
-
-                if is_hd and not existing_barcodes:
-                    send_barcode_image(bot, call.message.chat.id, chosen, call.from_user)
+                bot.answer_callback_query(call.id, "✅ Готово!")
 
                 log_activity(
                     call.from_user,
-                    "photo_ocr_hd" if is_hd else "photo_ocr_manual",
+                    "photo_ocr_manual",
                     f"OCR ({used_model}): {', '.join(ocr_codes)[:50]}",
                     file_id=file_id,
                 )
