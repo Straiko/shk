@@ -134,14 +134,15 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
                     for a in activity:
                         time_str = a['timestamp'][11:19]
                         name = a.get('first_name') or a.get('username') or "Без имени"
-                        act_icon = "📷" if "photo" in a['action'] else "📝"
+                        is_mobile = (a.get('user_id') or 0) < 0
+                        act_icon = "📱" if is_mobile else ("📷" if "photo" in a['action'] else "📝")
                         details = a.get('details') or "Нет данных"
 
                         if a.get('file_id'):
-                            lines.append(f"<code>{time_str}</code> | {act_icon} {name[:12]} (Акт #{a['id']})\n└ <i>{details}</i>")
+                            lines.append(f"<code>{time_str}</code> | {act_icon} {name[:18]} (Акт #{a['id']})\n└ <i>{details}</i>")
                             photo_buttons.append(InlineKeyboardButton(f"📸 #{a['id']}", callback_data=f"admin_photo_{a['id']}"))
                         else:
-                            lines.append(f"<code>{time_str}</code> | {act_icon} {name[:12]}\n└ <i>{details}</i>")
+                            lines.append(f"<code>{time_str}</code> | {act_icon} {name[:18]}\n└ <i>{details}</i>")
 
                     text = "📝 <b>Последние 50 действий:</b>\n\n" + "\n\n".join(lines)
                     if len(text) > 4000:
@@ -200,7 +201,8 @@ def register(bot: telebot.TeleBot, config: Config, limiter: RateLimiter) -> None
                     for u in users:
                         name = u.get('first_name') or u.get('username') or "Без имени"
                         last_seen = u['last_seen'][11:19]
-                        lines.append(f"👤 {name[:15]} | <code>{u['user_id']}</code> | 🕒 {last_seen}")
+                        icon = "📱" if u['user_id'] < 0 else "👤"
+                        lines.append(f"{icon} {name[:18]} | <code>{u['user_id']}</code> | 🕒 {last_seen}")
 
                     text = "👥 <b>Последние 100 заходивших:</b>\n\n" + "\n".join(lines)
                     if len(text) > 4000:

@@ -243,10 +243,10 @@ def delete_last_activities(limit: int = 5) -> None:
 
 
 def get_all_user_ids() -> list[int]:
-    """Получить все ID пользователей для рассылки."""
+    """Получить все ID пользователей для рассылки (исключая мобильные устройства)."""
     with db_lock:
         with _connect() as conn:
-            rows = conn.execute("SELECT user_id FROM users").fetchall()
+            rows = conn.execute("SELECT user_id FROM users WHERE user_id > 0").fetchall()
             return [row[0] for row in rows]
 
 
@@ -383,9 +383,12 @@ def _issue_token(conn: sqlite3.Connection, account_id: int) -> str:
 def _account_dict(row: sqlite3.Row) -> dict[str, Any]:
     telegram_user_id = row["telegram_user_id"]
     account_id = int(row["id"])
+    username = str(row["username"])
+    display_name = f"Приложение #{account_id}" if username.startswith("guest_") else username
     return {
         "id": account_id,
-        "username": row["username"],
+        "username": username,
+        "display_name": display_name,
         "telegram_user_id": telegram_user_id,
         # Mobile-only accounts get a negative synthetic id so they never collide
         # with real (positive) Telegram user ids in the shared users/activity tables.
@@ -393,14 +396,19 @@ def _account_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _ensure_user_row(conn: sqlite3.Connection, user_id: int, username: str | None) -> None:
+def _ensure_user_row(
+    conn: sqlite3.Connection,
+    user_id: int,
+    username: str | None,
+    first_name: str | None = None,
+) -> None:
     conn.execute(
         """
         INSERT INTO users (user_id, username, first_name, last_name, last_seen, request_count)
         VALUES (?, ?, ?, NULL, ?, 0)
         ON CONFLICT(user_id) DO NOTHING
         """,
-        (user_id, username, username, _now_iso()),
+        (user_id, username, first_name or username, _now_iso()),
     )
 
 
@@ -478,11 +486,22 @@ def get_or_create_guest_account(device_id: str) -> dict[str, Any]:
                     (username, _now_iso()),
                 )
                 account_id = int(cursor.lastrowid)
-                _ensure_user_row(conn, -account_id, username)
                 row = conn.execute(
                     "SELECT * FROM app_accounts WHERE id = ?", (account_id,)
                 ).fetchone()
-                conn.commit()
+            else:
+                account_id = int(row["id"])
+            conn.execute(
+                """
+                INSERT INTO users (user_id, username, first_name, last_name, last_seen, request_count)
+                VALUES (?, ?, ?, NULL, ?, 0)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    first_name = excluded.first_name
+                """,
+                (-account_id, f"app_{account_id}", f"Приложение #{account_id}", _now_iso()),
+            )
+            conn.commit()
             return _account_dict(row)
 
 

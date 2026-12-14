@@ -185,11 +185,15 @@ def test_guest_sync_ocr_and_telegram_link(client, monkeypatch):
     assert ocr_resp.json()["codes"] == ["ii987654321"]
     assert ocr_mock.call_count == 1
 
-    # Guest account cannot be logged into with empty password.
+    # Guest account gets a numbered mobile label and is excluded from Telegram broadcasts.
     me = client.get("/api/auth/me", headers=guest_headers)
     assert me.status_code == 200
-    guest_username = me.json()["account"]["username"]
-    assert client.post("/api/auth/login", json={"username": guest_username, "password": "secret123"}).status_code == 401
+    guest_acc = me.json()["account"]
+    expected_label = f"Приложение #{guest_acc['id']}"
+    assert guest_acc["display_name"] == expected_label
+    assert any(u["user_id"] == -guest_acc["id"] and u["first_name"] == expected_label for u in db.get_users())
+    assert -guest_acc["id"] not in db.get_all_user_ids()
+    assert client.post("/api/auth/login", json={"username": guest_acc["username"], "password": "secret123"}).status_code == 401
 
     # Guest account can link Telegram via /link code and receive Telegram history.
     tg_user = MagicMock(id=888, username="tg_guest", first_name="Tg", last_name=None)

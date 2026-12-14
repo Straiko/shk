@@ -5,7 +5,6 @@ import telebot
 from config import Config
 from handlers.subscription_check import check_and_block
 from utils.subscription import is_subscribed, CHANNEL_LINK, MAX_BOT_LINK
-from utils.db import create_telegram_link_code
 
 logger = logging.getLogger(__name__)
 
@@ -34,20 +33,6 @@ def register(bot: telebot.TeleBot, config: Config) -> None:
             f"📋 <b>История изменений:</b>\n{CHANGELOG}",
         )
 
-    @bot.message_handler(commands=["link"])
-    def send_link_code(message: telebot.types.Message) -> None:
-        if check_and_block(bot, message):
-            return
-        code = create_telegram_link_code(message.from_user.id)
-        bot.reply_to(
-            message,
-            "🔗 <b>Привязка Android-приложения</b>\n\n"
-            f"Ваш код: <code>{code}</code>\n"
-            "Введите его в приложении: Настройки → «Привязать Telegram».\n"
-            "Код действует 10 минут.",
-            parse_mode="HTML",
-        )
-
     @bot.message_handler(commands=["start", "help"])
     def send_welcome(message: telebot.types.Message) -> None:
         if check_and_block(bot, message):
@@ -61,7 +46,6 @@ def register(bot: telebot.TeleBot, config: Config) -> None:
             "✏️ <b>Создать штрих-код</b>\n"
             "Отправь любой текст (латиницу или цифры), и я сделаю из него штрих-код.\n\n"
             "⚡️ <b>Команды:</b>\n"
-            "/link — код для привязки Android-приложения\n"
             "/version — версия бота\n"
             "/help — эта справка\n\n"
             "📱 <b>Также доступен в:</b>\n"
