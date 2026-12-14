@@ -172,6 +172,15 @@ def test_guest_sync_ocr_and_telegram_link(client, monkeypatch):
     assert repeat.status_code == 200
     assert len(repeat.json()["server_events"]) == 1
 
+    # Merging extra OCR codes into the same client_event_id updates details without duplicating.
+    merged_payload = {
+        "events": [{"client_event_id": "g-evt-1", "action": "photo_scan", "details": "4600001, B, C"}]
+    }
+    merged = client.post("/api/sync", json=merged_payload, headers=guest_headers)
+    assert merged.status_code == 200
+    assert len(merged.json()["server_events"]) == 1
+    assert merged.json()["server_events"][0]["details"] == "4600001, B, C"
+
     # OCR works as guest and respects cache/quota.
     ocr_mock = MagicMock(return_value=(["ii987654321"], "page", 1))
     monkeypatch.setattr(api_server, "scan_text_ocr_with_meta", ocr_mock)
@@ -205,5 +214,5 @@ def test_guest_sync_ocr_and_telegram_link(client, monkeypatch):
 
     synced = client.post("/api/sync", json={"events": []}, headers=guest_headers).json()
     details = {e["details"] for e in synced["server_events"]}
-    assert {"4600001", "tg guest item"} <= details
+    assert {"4600001, B, C", "tg guest item"} <= details
 

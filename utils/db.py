@@ -579,7 +579,19 @@ def _insert_app_event(
         """,
         (user_id, action, details, timestamp, client_event_id, source),
     )
-    return cursor.rowcount > 0
+    if cursor.rowcount > 0:
+        return True
+    if client_event_id:
+        conn.execute(
+            """
+            UPDATE activity
+               SET action = ?, details = ?
+             WHERE client_event_id = ?
+               AND length(?) > length(COALESCE(details, ''))
+            """,
+            (action, details, client_event_id, details),
+        )
+    return False
 
 
 def sync_app_events(
