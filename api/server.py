@@ -18,6 +18,7 @@ from utils.db import (
     get_account_by_token,
     get_cached_ocr,
     get_daily_ocr_count,
+    get_or_create_guest_account,
     increment_daily_ocr_count,
     link_account_to_telegram,
     log_app_activity,
@@ -30,6 +31,7 @@ from utils.file_manager import temp_image
 logger = logging.getLogger(__name__)
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _MAX_EVENTS_PER_SYNC = 500
 
 
@@ -63,13 +65,21 @@ def _extract_bearer(authorization: str | None) -> str:
 
 def current_account(
     authorization: Annotated[str | None, Header()] = None,
+    x_device_id: Annotated[str | None, Header(alias="X-Device-Id")] = None,
 ) -> dict[str, Any]:
-    """Resolve the Authorization header into an account or fail with 401."""
-    token = _extract_bearer(authorization)
-    account = get_account_by_token(token)
-    if account is None:
-        raise HTTPException(status_code=401, detail="invalid_token")
-    return account
+    """Resolve Bearer token or persistent guest X-Device-Id into an account."""
+    if authorization is not None:
+        token = _extract_bearer(authorization)
+        account = get_account_by_token(token)
+        if account is None:
+            raise HTTPException(status_code=401, detail="invalid_token")
+        return account
+    if x_device_id is not None:
+        device_id = x_device_id.strip()
+        if not _DEVICE_ID_RE.match(device_id):
+            raise HTTPException(status_code=400, detail="invalid_device_id")
+        return get_or_create_guest_account(device_id)
+    raise HTTPException(status_code=401, detail="missing_credentials")
 
 
 def create_api_app(config: Config) -> FastAPI:

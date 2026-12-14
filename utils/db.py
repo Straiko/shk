@@ -461,6 +461,31 @@ def get_account_by_token(token: str) -> dict[str, Any] | None:
             return _account_dict(row) if row else None
 
 
+def get_or_create_guest_account(device_id: str) -> dict[str, Any]:
+    """Return a persistent guest account tied to a device ID (no password login)."""
+    username = f"guest_{device_id[:24]}"
+    with db_lock:
+        with _connect() as conn:
+            conn.row_factory = sqlite3.Row
+            _ensure_app_tables(conn)
+            row = conn.execute(
+                "SELECT * FROM app_accounts WHERE username = ?", (username,)
+            ).fetchone()
+            if row is None:
+                # Empty password_hash fails _verify_password split("$", 1), blocking password login.
+                cursor = conn.execute(
+                    "INSERT INTO app_accounts (username, password_hash, created_at) VALUES (?, '', ?)",
+                    (username, _now_iso()),
+                )
+                account_id = int(cursor.lastrowid)
+                _ensure_user_row(conn, -account_id, username)
+                row = conn.execute(
+                    "SELECT * FROM app_accounts WHERE id = ?", (account_id,)
+                ).fetchone()
+                conn.commit()
+            return _account_dict(row)
+
+
 def create_telegram_link_code(telegram_user_id: int) -> str:
     """Create a one-time 6-digit code (valid 10 minutes) for linking an app account."""
     now = datetime.datetime.now(_MSK_TZ)

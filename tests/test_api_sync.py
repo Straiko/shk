@@ -148,3 +148,58 @@ def test_ocr_uses_cache_quota_and_logs_activity(client, monkeypatch):
 def test_ocr_requires_auth(client):
     response = client.post("/api/ocr", files={"file": ("p.jpg", b"x", "image/jpeg")})
     assert response.status_code == 401
+
+
+def test_guest_device_id_invalid_or_missing(client):
+    bad = client.post("/api/sync", json={"events": []}, headers={"X-Device-Id": "bad!"})
+    assert bad.status_code == 400
+    missing = client.post("/api/sync", json={"events": []})
+    assert missing.status_code == 401
+
+
+def test_guest_sync_ocr_and_telegram_link(client, monkeypatch):
+    guest_headers = {"X-Device-Id": "dev-abc123456789"}
+
+    # Sync works without registration or login, and is idempotent.
+    payload = {
+        "events": [{"client_event_id": "g-evt-1", "action": "scan", "details": "4600001"}]
+    }
+    first = client.post("/api/sync", json=payload, headers=guest_headers)
+    assert first.status_code == 200
+    assert first.json()["synced_ids"] == ["g-evt-1"]
+
+    repeat = client.post("/api/sync", json=payload, headers=guest_headers)
+    assert repeat.status_code == 200
+    assert len(repeat.json()["server_events"]) == 1
+
+    # OCR works as guest and respects cache/quota.
+    ocr_mock = MagicMock(return_value=(["ii987654321"], "page", 1))
+    monkeypatch.setattr(api_server, "scan_text_ocr_with_meta", ocr_mock)
+    ocr_resp = client.post(
+        "/api/ocr",
+        headers=guest_headers,
+        files={"file": ("p.jpg", b"guest-img", "image/jpeg")},
+        data={"client_event_id": "g-ocr-1"},
+    )
+    assert ocr_resp.status_code == 200
+    assert ocr_resp.json()["codes"] == ["ii987654321"]
+    assert ocr_mock.call_count == 1
+
+    # Guest account cannot be logged into with empty password.
+    me = client.get("/api/auth/me", headers=guest_headers)
+    assert me.status_code == 200
+    guest_username = me.json()["account"]["username"]
+    assert client.post("/api/auth/login", json={"username": guest_username, "password": "secret123"}).status_code == 401
+
+    # Guest account can link Telegram via /link code and receive Telegram history.
+    tg_user = MagicMock(id=888, username="tg_guest", first_name="Tg", last_name=None)
+    db.log_activity(tg_user, "barcode_generate", "tg guest item")
+    code = db.create_telegram_link_code(888)
+    linked = client.post("/api/auth/link-telegram", json={"code": code}, headers=guest_headers)
+    assert linked.status_code == 200
+    assert linked.json()["telegram_user_id"] == 888
+
+    synced = client.post("/api/sync", json={"events": []}, headers=guest_headers).json()
+    details = {e["details"] for e in synced["server_events"]}
+    assert {"4600001", "tg guest item"} <= details
+
