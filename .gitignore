@@ -34,3 +34,10 @@ bot.log
 # OS
 .DS_Store
 Thumbs.db
+
+# Mobile app
+mobile/node_modules/
+mobile/android/
+mobile/ios/
+mobile/.expo/
+*.apk

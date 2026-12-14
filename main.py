@@ -5,10 +5,16 @@ SHK Bot — Telegram-бот для сканирования и генераци�
 """
 
 import logging
+import threading
 from logging.handlers import RotatingFileHandler
 import time
 
-from config import load_config
+# Load .env before importing utils.db: DB_PATH is read from the environment at import time.
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from config import Config, load_config
 from bot import create_bot
 from utils.rate_limiter import RateLimiter
 from utils.db import init_db
@@ -32,6 +38,23 @@ def setup_logging() -> None:
     )
 
 
+def start_api_server(config: Config) -> None:
+    """Run the mobile-app HTTP API in a daemon thread next to the bot polling loop."""
+    import uvicorn
+
+    from api.server import create_api_app
+
+    api_app = create_api_app(config)
+    uvicorn_config = uvicorn.Config(
+        api_app, host=config.api_host, port=config.api_port, log_level="info"
+    )
+    server = uvicorn.Server(uvicorn_config)
+    # Signal handlers can only be installed from the main thread; the bot owns it.
+    server.install_signal_handlers = lambda: None
+    thread = threading.Thread(target=server.run, name="api-server", daemon=True)
+    thread.start()
+
+
 def main() -> None:
     """Запуск бота."""
     setup_logging()
@@ -43,6 +66,10 @@ def main() -> None:
     # Загрузка конфигурации из .env
     config = load_config()
     logger.info("🚀 Бот v%s запускается...", config.version)
+
+    if config.enable_api:
+        start_api_server(config)
+        logger.info("🌐 API запущен на %s:%d", config.api_host, config.api_port)
 
     # Создание бота и rate limiter
     bot = create_bot(config)

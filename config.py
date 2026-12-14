@@ -26,6 +26,9 @@ class Config:
     yandex_folder_id: str | None = None
     yandex_ocr_model: str = "page"
     daily_ocr_limit: int = 100
+    enable_api: bool = True
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
 
 
 def load_config() -> Config:
@@ -60,4 +63,7 @@ def load_config() -> Config:
         yandex_folder_id=os.getenv("YANDEX_FOLDER_ID"),
         yandex_ocr_model=yandex_ocr_model,
         daily_ocr_limit=daily_ocr_limit,
+        enable_api=os.getenv("ENABLE_API", "true").strip().lower() not in ("0", "false", "no"),
+        api_host=os.getenv("API_HOST", "0.0.0.0"),
+        api_port=int(os.getenv("PORT") or os.getenv("API_PORT") or "8000"),
     )
