@@ -65,5 +65,5 @@ def load_config() -> Config:
         daily_ocr_limit=daily_ocr_limit,
         enable_api=os.getenv("ENABLE_API", "true").strip().lower() not in ("0", "false", "no"),
         api_host=os.getenv("API_HOST", "0.0.0.0"),
-        api_port=int(os.getenv("PORT") or os.getenv("API_PORT") or "8000"),
+        api_port=int(os.getenv("API_PORT") or os.getenv("PORT") or "8000"),
     )
